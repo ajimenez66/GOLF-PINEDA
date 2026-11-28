@@ -1,0 +1,22 @@
+GOLF PINEDA — app web instalable (PWA)
+
+1) PUBLICARLA (gratis, 5 minutos)
+   - Entra en https://app.netlify.com/drop (crea una cuenta gratuita si te la pide).
+   - Arrastra ESTA CARPETA entera (descomprimida) a la página.
+   - Netlify te da una dirección https://xxxx.netlify.app  ← esa es tu app.
+   - Opcional: en Netlify → Domain settings, añade golf.zawan.es y crea en el DNS de zawan.es
+     un registro CNAME "golf" apuntando a xxxx.netlify.app.
+
+2) INSTALARLA EN EL MÓVIL
+   - iPhone: abre la dirección en Safari → Compartir → "Añadir a pantalla de inicio".
+   - Android: ábrela en Chrome → "Instalar app" (o menú ⋮ → Instalar aplicación).
+   - Ábrela desde el icono y acepta UBICACIÓN y MICRÓFONO.
+
+3) PRIMER USO
+   - Más → Campos → elige Pineda → "Descargar mapa (OSM)" con cobertura.
+   - En tu primera vuelta, en cada hoyo usa "Ajustar hoyo" para marcar tee y green
+     (sobre todo en los hoyos reformados). Queda guardado para siempre.
+   - Tánger: datos de tarjeta no oficiales → revísalos en Más → Campos.
+
+Para actualizar la app: vuelve a arrastrar la carpeta en Netlify (sitio → Deploys).
+Tus datos están en el móvil: exporta copias en Más → Ajustes.
