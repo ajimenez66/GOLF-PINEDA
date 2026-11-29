@@ -109,7 +109,11 @@
       else if (!on && UI.wake) { UI.wake.release(); UI.wake = null; }
     } catch (e) {}
   }
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.current) wake(true); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') { save(); return; }
+    if (S.current && round()) { wake(true); stopGPS(); startGPS(); if (['home', 'setup', 'summary'].includes(S.view)) { S.view = 'play'; } render(); }
+  });
+  window.addEventListener('pagehide', () => save());
 
   // ---------------- Geometría del campo ----------------
   function holeGeo(h) {
@@ -324,7 +328,7 @@
   }
   function setScore(i, h, val, fromVoice) {
     const r = round(); if (!r) return;
-    UI.undo.push({ i, h, g: r.scores[i][h - 1], p: r.putts[i][h - 1] });
+    pushUndo({ i, h, g: r.scores[i][h - 1], p: r.putts[i][h - 1] });
     r.scores[i][h - 1] = val; save(); render();
     if (fromVoice || S.settings.narrator === 'completo') scoreNarration(h, [i]);
   }
@@ -525,7 +529,7 @@
         if (!r) { speak('Empieza una vuelta primero.', true); break; }
         cmd.entries.forEach((e) => {
           if (e.player >= r.players.length) return;
-          UI.undo.push({ i: e.player, h, g: r.scores[e.player][h - 1], p: r.putts[e.player][h - 1] });
+          pushUndo({ i: e.player, h, g: r.scores[e.player][h - 1], p: r.putts[e.player][h - 1] });
           r.scores[e.player][h - 1] = e.gross;
           if (e.putts != null) r.putts[e.player][h - 1] = e.putts;
         });
@@ -539,8 +543,9 @@
     }
   }
   function showHeard(t) { UI.heard = t; const el = document.createElement('div'); el.className = 'heard'; el.textContent = '🎙 ' + t; document.querySelectorAll('.heard').forEach((x) => x.remove()); document.body.appendChild(el); setTimeout(() => el.remove(), 4000); }
+  function pushUndo(e) { const r = round(); if (!r) return; r.undo = r.undo || []; r.undo.push(e); if (r.undo.length > 60) r.undo.shift(); }
   function undo() {
-    const r = round(); const u = UI.undo.pop();
+    const r = round(); const u = r && r.undo && r.undo.pop();
     if (!r || !u) { speak('No hay nada que deshacer.', true); return; }
     r.scores[u.i][u.h - 1] = u.g; r.putts[u.i][u.h - 1] = u.p; save(); render();
     speak(`Deshecho: hoyo ${u.h} de ${pname(r, u.i)}.`, true);
@@ -561,13 +566,20 @@
         res.esr = C.esrFor(c.diff, before);
         p.records.push({ date: r.date, diff: c.diff, esr: res.esr, roundId: r.id });
         res.estAfter = estIndex(p);
-        if (res.estAfter != null) p.indexHistory.push({ date: r.date, index: res.estAfter, official: false });
+        if (res.estAfter != null) p.indexHistory.push({ date: r.date, index: res.estAfter, official: false, roundId: r.id });
       }
       return res;
     });
     r.finished = true; S.current = null; UI.viewRound = r.id; S.view = 'summary'; save();
     stopGPS(); wake(false); render();
     setTimeout(() => speak(summaryText(r), true), 400);
+  }
+  function reopenRound(id) {
+    const r = S.rounds.find((x) => x.id === id); if (!r) return;
+    if (round() && S.current !== id) { toast('Ya hay otra vuelta en curso. Termínala antes de reabrir esta.'); return; }
+    S.players.forEach((p) => { p.records = (p.records || []).filter((x) => x.roundId !== id); p.indexHistory = (p.indexHistory || []).filter((x) => x.roundId !== id); });
+    r.finished = false; delete r.results; S.current = id; S.view = 'play'; save();
+    startGPS(); wake(true); render(); toast(`Vuelta reabierta en el hoyo ${r.hole}.`);
   }
   function summaryText(r) {
     const parts = [];
@@ -690,6 +702,12 @@
   function renderMic() { const m = $('.mic'); if (m) m.classList.toggle('listen', UI.listening); }
 
   function render() {
+    try { renderInner(); } catch (err) {
+      console.error(err); save();
+      $('#app').innerHTML = `<h1>Algo ha fallado</h1><div class="card">Tus datos están a salvo${round() ? ` y la vuelta sigue en el hoyo ${round().hole}` : ''}.</div><button class="btn pri big" data-act="recover">${round() ? 'Volver a la vuelta' : 'Ir al inicio'}</button><p class="tiny mut">${esc(err && err.message)}</p>`;
+    }
+  }
+  function renderInner() {
     syncCourse();
     const v = S.view; let h = '';
     if (v === 'home') h = vHome(); else if (v === 'setup') h = vSetup(); else if (v === 'play') h = round() ? vPlay() : vHome();
@@ -710,6 +728,7 @@
     <div style="text-align:right"><div class="mut small">Estimado por la app</div><div class="kpi" style="color:var(--acc2)">${est != null ? fmt1(est) : '–'}</div></div></div>
     ${rt ? `<div class="small mut" style="margin-top:6px">En ${esc(COURSE.name.replace(/^(Real Club|Royal Country Club de) /, ''))} desde ${p.tee}: hándicap de campo <b>${C.courseHandicap(p.index, rt.slope, rt.cr, 72)}</b> · de juego <b>${C.playingHandicap(p.index, rt.slope, rt.cr, 72, S.settings.allowance)}</b></div>` : ''}
     ${est != null && Math.abs(est - p.index) > 1 ? `<div class="banner">Tu índice estimado (${fmt1(est)}) se separa más de 1 punto del oficial. Revisa el oficial en la web de la Federación y actualízalo en Jugadores.</div>` : ''}</div>
+    ${S.rounds.filter((x) => !x.finished && x.id !== S.current).slice(-2).map((x) => `<div class="banner">Vuelta sin terminar del ${x.date} (${esc(courseName(x.course))}), hoyo ${x.hole}. <button class="btn sm" data-act="resume" data-id="${x.id}">Reanudar</button> <button class="btn sm ghost" data-act="discard" data-id="${x.id}">Descartar</button></div>`).join('')}
     ${r ? `<button class="btn pri big" data-act="view" data-v="play">Continuar vuelta · hoyo ${r.hole}</button>` : `<button class="btn pri big" data-act="view" data-v="setup">Nueva vuelta</button>`}
     <div class="grid2" style="margin-top:10px"><button class="btn" data-act="view" data-v="practice">Campo de prácticas</button><button class="btn" data-act="view" data-v="history">Historial</button></div>
     ${last.length ? `<h2>Últimas vueltas</h2>${last.map((x) => `<div class="card row sp" data-act="openRound" data-id="${x.id}"><div><b>${x.date}</b><div class="small mut">${x.players.map((pp, i) => esc(player(pp.pid) ? player(pp.pid).name : '?') + ' ' + (x.results ? x.results[i].points + ' pts' : '')).join(' · ')}</div></div><div class="mut">${x.results && x.results[0].diff != null ? 'Dif. ' + fmt1(x.results[0].diff) : ''}</div></div>`).join('')}` : ''}
@@ -756,7 +775,7 @@
     <div class="card">${r.players.map((pp, i) => playerRow(r, i, calcs[i], h)).join('')}
       ${hc.par > 3 ? `<div class="row" style="margin-top:6px"><span class="small mut grow">Calle (${esc(pname(r, 0))})</span><button class="chip ${r.fir[h - 1] === true ? 'on' : ''}" data-act="fir" data-v="1">Sí</button><button class="chip ${r.fir[h - 1] === false ? 'on' : ''}" data-act="fir" data-v="0">No</button></div>` : ''}</div>
     <div id="mapwrap">${mapSVG(h)}</div><div class="tiny mut" style="margin-top:4px">Toca el mapa para medir a un punto · doble toque para corregir el green o el tee</div>
-    <div class="grid2" style="margin-top:10px"><button class="btn" data-act="view" data-v="card">Tarjeta</button><button class="btn danger" data-act="askFinish">Terminar</button></div>`;
+    <div class="grid3" style="margin-top:10px"><button class="btn" data-act="undoBtn" ${r.undo && r.undo.length ? '' : 'disabled style="opacity:.4"'}>↶ Deshacer</button><button class="btn" data-act="view" data-v="card">Tarjeta</button><button class="btn danger" data-act="askFinish">Terminar</button></div>`;
   }
   function windArrow(w) { // flecha hacia donde sopla, relativa al hoyo (arriba = hacia el green)
     const rot = (w.dir + 180 - w.bearing + 360) % 360;
@@ -823,6 +842,7 @@
       <div class="sc-wrap"><table style="margin-top:8px"><tr><th>H</th>${range(1, 18).map((h) => `<th>${h}</th>`).join('')}</tr><tr><td class="mut">G</td>${c.holes.map((x) => `<td>${x.gross == null ? '' : x.gross}</td>`).join('')}</tr><tr><td class="mut">P</td>${c.holes.map((x) => `<td>${x.points == null ? '' : x.points}</td>`).join('')}</tr></table></div></div>`;
     }).join('')}
     <div class="grid2"><button class="btn pri" data-act="speakSummary">Escuchar resumen</button><button class="btn" data-act="share">Compartir</button></div>
+    <button class="btn" style="width:100%;margin-top:10px" data-act="reopen" data-id="${r.id}">¿Terminada por error? Reabrir y seguir jugando</button>
     <button class="btn big" style="margin-top:10px" data-act="view" data-v="home">Volver al inicio</button>`;
   }
 
@@ -962,6 +982,7 @@
     closeSheet: (el, e) => { if (e && e.target.closest('[data-stop]') && el.classList.contains('sheet')) return; UI.sheet = null; render(); },
     setupTwo: () => { UI.setup.two = !UI.setup.two; render(); },
     startRound: () => {
+      if (round()) { S.view = 'play'; render(); toast(`Tienes una vuelta en curso (hoyo ${round().hole}). Termínala antes de empezar otra.`); return; }
       const st = UI.setup; const p = primary();
       const readRating = (tee, sex, k) => { if (rating(tee, sex)) return true; const cr = parseFloat(($('#cr' + (k || '')) || {}).value.replace(',', '.')), sl = parseInt(($('#sl' + (k || '')) || {}).value, 10); if (!(cr > 50 && sl >= 55 && sl <= 155)) { toast('Introduce Course Rating y Slope válidos.'); return false; } COURSE.tees[tee].rating = COURSE.tees[tee].rating || {}; COURSE.tees[tee].rating[sex] = { cr, slope: sl }; save(); return true; };
       if (!readRating(st.t1, p.sex)) return;
@@ -978,7 +999,7 @@
         if (!readRating(t2, p2.sex, '2')) return;
         players.push({ pid: p2.id, tee: t2 });
       }
-      p.tee = st.t1; UI.undo = []; UI.teeWarn = null;
+      p.tee = st.t1; UI.teeWarn = null;
       newRound({ players }); render();
     },
     prevHole: () => goHole(round().hole - 1),
@@ -987,7 +1008,7 @@
     stroke: (el) => {
       const r = round(); const i = +el.dataset.i, d = +el.dataset.d, h = r.hole;
       let g = r.scores[i][h - 1]; if (g === 'X' || g == null) g = d > 0 ? COURSE.par[h - 1] : COURSE.par[h - 1]; else g = Math.max(1, Math.min(15, g + d));
-      UI.undo.push({ i, h, g: r.scores[i][h - 1], p: r.putts[i][h - 1] }); r.scores[i][h - 1] = g; save(); render();
+      pushUndo({ i, h, g: r.scores[i][h - 1], p: r.putts[i][h - 1] }); r.scores[i][h - 1] = g; save(); render();
       clearTimeout(UI.scoreT); UI.scoreT = setTimeout(() => scoreNarration(h, [i]), 2200);
     },
     putt: (el) => { const r = round(); const i = +el.dataset.i, d = +el.dataset.d, h = r.hole; const v = r.putts[i][h - 1]; r.putts[i][h - 1] = Math.max(0, Math.min(6, (v == null ? (d > 0 ? 1 : 0) : v + d))); save(); render(); },
@@ -1010,6 +1031,12 @@
     dismissWarn: () => { UI.teeWarn = null; render(); },
     askFinish: () => { UI.sheet = () => `<h2 style="margin-top:0">¿Terminar la vuelta?</h2><p class="small mut">${round().scores[0].filter((x) => x == null).length ? 'Faltan hoyos por anotar: la vuelta no contará para el hándicap.' : 'Calculo puntos, diferencial e índice.'}</p><button class="btn pri big" data-act="finish">Terminar y ver resumen</button><button class="btn big" style="margin-top:8px" data-act="closeSheet">Seguir jugando</button>`; render(); },
     finish: () => { UI.sheet = null; finishRound(); },
+    reopen: (el) => reopenRound(el.dataset.id),
+    recover: () => { UI.sheet = null; UI.mapTap = null; S.view = round() ? 'play' : 'home'; save(); render(); },
+    resume: (el) => { if (round()) { toast('Ya hay una vuelta en curso.'); return; } S.current = el.dataset.id; S.view = 'play'; save(); startGPS(); wake(true); render(); },
+    discard: (el) => { const id = el.dataset.id; UI.sheet = () => `<h2 style="margin-top:0">¿Descartar esa vuelta?</h2><p class="small mut">Se borra y no cuenta para nada.</p><button class="btn danger big" data-act="discardOk" data-id="${id}">Descartar</button><button class="btn big" style="margin-top:8px" data-act="closeSheet">Cancelar</button>`; render(); },
+    discardOk: (el) => { S.rounds = S.rounds.filter((x) => x.id !== el.dataset.id); UI.sheet = null; save(); render(); },
+    undoBtn: () => undo(),
     openRound: (el) => { UI.viewRound = el.dataset.id; S.view = 'summary'; render(); },
     speakSummary: () => { const r = S.rounds.find((x) => x.id === UI.viewRound); if (r) speak(summaryText(r), true); },
     share: async () => { const r = S.rounds.find((x) => x.id === UI.viewRound); if (!r) return; const t = `Golf Pineda ${r.date}\n` + r.players.map((pp, i) => `${pname(r, i)}: ${r.results[i].points} pts, ${r.results[i].gross} golpes${r.results[i].diff != null ? ', dif. ' + fmt1(r.results[i].diff) : ''}`).join('\n'); try { if (navigator.share) await navigator.share({ text: t }); else { await navigator.clipboard.writeText(t); toast('Copiado.'); } } catch (e) {} },
@@ -1074,7 +1101,20 @@
   document.addEventListener('change', (e) => { const el = e.target.closest('[data-chg]'); if (el && CHG[el.dataset.chg]) CHG[el.dataset.chg](el); });
 
   // Inicio
-  if (S.current && round()) { startGPS(); wake(true); if (S.view === 'summary') S.view = 'play'; }
+  if (S.current && round()) {
+    startGPS(); wake(true); S.view = 'play';
+    setTimeout(() => toast(`Vuelta recuperada: hoyo ${round().hole}.`), 300);
+  }
+  // Botón «atrás» de Android: no cierra la app, vuelve a la vuelta o al inicio
+  try {
+    history.replaceState({ g: 0 }, ''); history.pushState({ g: 1 }, '');
+    window.addEventListener('popstate', () => {
+      if (UI.sheet) UI.sheet = null;
+      else S.view = round() ? 'play' : 'home';
+      save(); render(); history.pushState({ g: 1 }, '');
+    });
+  } catch (e) {}
+  window.addEventListener('error', () => save());
   if (S.view === 'summary' && !UI.viewRound) S.view = 'home';
   try { speechSynthesis.getVoices(); } catch (e) {}
   render();
